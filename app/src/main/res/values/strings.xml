@@ -1387,40 +1387,69 @@
     <string name="spotify_import_language_preference" translatable="false">Language preference</string>
     <string name="spotify_import_language_hint" translatable="false">e.g. Punjabi, Marathi, Korean…</string>
     <string name="spotify_library_subtitle">Your Spotify playlists &amp; media</string>
-    <string name="spotify_sync_channel">Spotify sync</string>
-    <string name="spotify_sync_auto">Auto-import &amp; sync</string>
-    <string name="spotify_sync_auto_subtitle">Import your entire Spotify library and keep it updated when it changes</string>
-    <string name="spotify_sync_interval">Sync interval</string>
-    <string name="spotify_sync_mirror_removals">Remove deleted items</string>
-    <string name="spotify_sync_mirror_removals_subtitle">Delete tracks and playlists removed in Spotify from synced local copies</string>
-    <string name="spotify_sync_media_extras">Sync albums &amp; artists</string>
-    <string name="spotify_sync_media_extras_subtitle">Also import saved albums and followed artists from Spotify</string>
-    <string name="spotify_sync_wifi_only">Sync on Wi-Fi only</string>
-    <string name="spotify_sync_wifi_only_subtitle">Wait for an unmetered network for scheduled background syncs</string>
-    <string name="spotify_sync_now">Sync now</string>
-    <string name="spotify_sync_force">Force resync</string>
-    <string name="spotify_sync_in_progress">Syncing…</string>
-    <string name="spotify_sync_never">Not synced yet</string>
-    <string name="spotify_sync_last">Synced %1$s</string>
-    <string name="spotify_sync_phase_library">Reading your Spotify library…</string>
-    <string name="spotify_sync_phase_playlists">Checking playlists %1$d of %2$d</string>
-    <string name="spotify_sync_phase_matching">Matching tracks %1$d of %2$d</string>
-    <string name="spotify_sync_phase_media">Syncing albums &amp; artists…</string>
-    <string name="spotify_sync_error_generic">Could not sync with Spotify</string>
-    <string name="spotify_sync_partial_error">Could not read %1$d playlist(s); existing copies were kept</string>
-    <string name="spotify_sync_badge">%1$d songs · synced</string>
-    <string name="spotify_sync_stats">%1$d playlists · %2$d albums · %3$d artists</string>
-    <string name="spotify_sync_notification_tracks">Imported %1$d new track(s) across %2$d Spotify playlist(s)</string>
-    <string name="spotify_sync_notification_updated">Updated %1$d Spotify playlist(s)</string>
-    <string name="spotify_tab_playlists">Playlists</string>
-    <string name="spotify_tab_albums">Albums</string>
-    <string name="spotify_tab_artists">Artists</string>
-    <string name="spotify_empty_albums">No saved albums synced yet</string>
-    <string name="spotify_empty_artists">No followed artists synced yet</string>
-    <string name="spotify_interval_15m">15m</string>
-    <string name="spotify_interval_1h">1h</string>
-    <string name="spotify_interval_6h">6h</string>
-    <string name="spotify_interval_12h">12h</string>
+    <string name="spotify_sync_channel" translatable="false">Spotify sync</string>
+    <string name="spotify_sync_auto" translatable="false">Auto-import &amp; sync</string>
+    <string name="spotify_sync_auto_subtitle" translatable="false">Import your entire Spotify library and keep it updated when it changes</string>
+    <string name="spotify_sync_interval" translatable="false">Sync interval</string>
+    <string name="spotify_sync_mirror_removals" translatable="false">Remove deleted items</string>
+    <string name="spotify_sync_mirror_removals_subtitle" translatable="false">Delete tracks and playlists removed in Spotify from synced local copies</string>
+    <string name="spotify_sync_media_extras" translatable="false">Sync albums &amp; artists</string>
+    <string name="spotify_sync_media_extras_subtitle" translatable="false">Also import saved albums and followed artists from Spotify</string>
+    <string name="spotify_sync_wifi_only" translatable="false">Sync on Wi-Fi only</string>
+    <string name="spotify_sync_wifi_only_subtitle" translatable="false">Wait for an unmetered network for scheduled background syncs</string>
+    <string name="spotify_sync_now" translatable="false">Sync now</string>
+    <string name="spotify_sync_force" translatable="false">Force resync</string>
+    <string name="spotify_sync_in_progress" translatable="false">Syncing…</string>
+    <string name="spotify_sync_never" translatable="false">Not synced yet</string>
+    <string name="spotify_sync_last" translatable="false">Synced %1$s</string>
+    <string name="spotify_sync_phase_library" translatable="false">Reading your Spotify library…</string>
+    <string name="spotify_sync_phase_playlists" translatable="false">Checking playlists %1$d of %2$d</string>
+    <string name="spotify_sync_phase_matching" translatable="false">Matching tracks %1$d of %2$d</string>
+    <string name="spotify_sync_phase_media" translatable="false">Syncing albums &amp; artists…</string>
+    <string name="spotify_sync_error_generic" translatable="false">Could not sync with Spotify</string>
+    <string name="spotify_sync_partial_error" translatable="false">Could not read %1$d playlist(s); existing copies were kept</string>
+    <string name="spotify_sync_badge" translatable="false">%1$d songs · synced</string>
+    <string name="spotify_sync_stats" translatable="false">%1$d playlists · %2$d albums · %3$d artists</string>
+    <string name="spotify_sync_notification_tracks" translatable="false">Imported %1$d new track(s) across %2$d Spotify playlist(s)</string>
+    <string name="spotify_sync_notification_updated" translatable="false">Updated %1$d Spotify playlist(s)</string>
+    <string name="spotify_tab_playlists" translatable="false">Playlists</string>
+    <string name="spotify_tab_albums" translatable="false">Albums</string>
+    <string name="spotify_tab_artists" translatable="false">Artists</string>
+    <string name="spotify_empty_albums" translatable="false">No saved albums synced yet</string>
+    <string name="spotify_empty_artists" translatable="false">No followed artists synced yet</string>
+    <string name="spotify_interval_15m" translatable="false">15m</string>
+    <string name="spotify_interval_1h" translatable="false">1h</string>
+    <string name="spotify_interval_6h" translatable="false">6h</string>
+    <string name="spotify_interval_12h" translatable="false">12h</string>
+    <string name="archive_title" translatable="false">Local archive</string>
+    <string name="archive_settings_subtitle" translatable="false">Provider-independent playlists, likes, annotations &amp; stats</string>
+    <string name="archive_summary_header" translatable="false">Archive</string>
+    <string name="archive_summary_footer" translatable="false">Stored as independent JSON files (safe for Syncthing / WebDAV). Tracks stream on demand without downloading audio.</string>
+    <string name="archive_counts_primary" translatable="false">%1$d tracks · %2$d playlists · %3$d likes</string>
+    <string name="archive_counts_secondary" translatable="false">%1$d albums · %2$d artists · %3$d stat months</string>
+    <string name="archive_location" translatable="false">Archive folder</string>
+    <string name="archive_custom_path_label" translatable="false">Custom folder path (empty = internal)</string>
+    <string name="archive_custom_path_hint" translatable="false">/storage/emulated/0/Music/BitChordArchive</string>
+    <string name="archive_path_apply" translatable="false">Copy &amp; switch folder</string>
+    <string name="archive_path_switched" translatable="false">Switched to %1$s</string>
+    <string name="archive_path_failed" translatable="false">Could not use this folder</string>
+    <string name="archive_local_stats" translatable="false">Canonical local stats</string>
+    <string name="archive_local_stats_subtitle" translatable="false">Record plays and duration by track identity, independent of YouTube or Spotify</string>
+    <string name="archive_providers_header" translatable="false">Import adapters</string>
+    <string name="archive_providers_footer" translatable="false">Providers only update raw imported entries and never overwrite your local annotations or likes.</string>
+    <string name="archive_yt_title" translatable="false">YouTube Music</string>
+    <string name="archive_yt_syncing" translatable="false">Importing YT playlists %1$d of %2$d</string>
+    <string name="archive_yt_sync_error" translatable="false">Could not import from YouTube Music</string>
+    <string name="archive_yt_sync_partial" translatable="false">Could not read %1$d YouTube playlist(s)</string>
+    <string name="archive_yt_auto_sync" translatable="false">Auto-sync YouTube Music to archive</string>
+    <string name="archive_yt_auto_sync_subtitle" translatable="false">Periodically snapshot your YouTube Music library into local files</string>
+    <string name="archive_doctor_header" translatable="false">Integrity</string>
+    <string name="archive_doctor_footer" translatable="false">Read-only check of manifest.json, track/playlist files, annotations, and dangling references.</string>
+    <string name="archive_doctor_run" translatable="false">Run Archive Doctor</string>
+    <string name="archive_doctor_running" translatable="false">Checking archive…</string>
+    <string name="archive_doctor_subtitle" translatable="false">Verify all archive JSON files and references</string>
+    <string name="archive_doctor_healthy" translatable="false">Healthy · %1$d tracks, %2$d playlists (%3$d unreferenced)</string>
+    <string name="archive_doctor_issues" translatable="false">%1$d corrupt file(s), %2$d dangling reference(s)</string>
     <string name="onboarding_title">Millions of songs, stream on BitChord</string>
     <string name="onboarding_name_prompt">What should we call you?</string>
     <string name="onboarding_name_hint">Your name</string>

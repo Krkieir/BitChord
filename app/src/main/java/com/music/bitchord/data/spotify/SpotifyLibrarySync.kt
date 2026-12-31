@@ -20,6 +20,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.music.bitchord.R
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.archive.MediaProvider
+import com.music.bitchord.data.archive.MusicArchive
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CancellationException
@@ -471,6 +473,11 @@ object SpotifyLibrarySync {
                             songs = songs,
                             syncedAt = now,
                         )
+                        MusicArchive.recordSpotifyPlaylist(
+                            playlist = action.playlist,
+                            spotifyTracks = action.tracks,
+                            resolvedBySpotifyId = trackCache,
+                        )
                         playlistSnapshots[action.playlist.id] = SyncedPlaylistSnapshot(
                             spotifyId = action.playlist.id,
                             title = action.playlist.name,
@@ -484,6 +491,7 @@ object SpotifyLibrarySync {
                     }
                     is PlaylistSyncAction.Remove -> {
                         LocalPlaylistStore.deleteSpotifyPlaylist(action.spotifyId)
+                        MusicArchive.deleteProviderPlaylist(MediaProvider.SPOTIFY, action.spotifyId)
                         playlistSnapshots.remove(action.spotifyId)
                         changedPlaylists++
                     }
@@ -518,6 +526,8 @@ object SpotifyLibrarySync {
                         }
                     }
                     .onFailure { Log.w(TAG, "Failed to sync Spotify artists: ${it.message}") }
+
+                MusicArchive.recordSpotifyMediaExtras(_albums.value, _artists.value)
             }
 
             val partialWarning = if (anyPlaylistFetchFailed) {

@@ -976,6 +976,12 @@ object AppSettings {
     val spotifySyncMediaExtras = MutableStateFlow(true)
     /** Restrict scheduled Spotify background sync to unmetered (Wi-Fi) networks. */
     val spotifySyncWifiOnly = MutableStateFlow(false)
+    /** Custom directory for the File-First MusicArchive (empty = internal filesDir/music_archive). */
+    val musicArchivePath = MutableStateFlow("")
+    /** Automatically import & sync YouTube Music library into the local File-First archive. */
+    val youtubeArchiveAutoSync = MutableStateFlow(false)
+    /** Mirror listening history into `<MUSIC_ARCHIVE_DIR>/stats/<YYYY-MM>.json` by canonical track id. */
+    val archiveLocalStats = MutableStateFlow(true)
 
     // ── Discord Rich Presence ───────────────────────────────────────────
 
@@ -1440,6 +1446,9 @@ object AppSettings {
         spotifySyncMirrorRemovals.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_MIRROR_REMOVALS, true)
         spotifySyncMediaExtras.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_MEDIA_EXTRAS, true)
         spotifySyncWifiOnly.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_WIFI_ONLY, false)
+        musicArchivePath.value = prefs.getString(KEY_MUSIC_ARCHIVE_PATH, "").orEmpty()
+        youtubeArchiveAutoSync.value = prefs.getBoolean(KEY_YOUTUBE_ARCHIVE_AUTO_SYNC, false)
+        archiveLocalStats.value = prefs.getBoolean(KEY_ARCHIVE_LOCAL_STATS, true)
         replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
@@ -2329,6 +2338,21 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_SPOTIFY_SYNC_WIFI_ONLY, value).apply()
     }
 
+    fun setMusicArchivePath(value: String) {
+        musicArchivePath.value = value
+        prefs.edit().putString(KEY_MUSIC_ARCHIVE_PATH, value).apply()
+    }
+
+    fun setYoutubeArchiveAutoSync(value: Boolean) {
+        youtubeArchiveAutoSync.value = value
+        prefs.edit().putBoolean(KEY_YOUTUBE_ARCHIVE_AUTO_SYNC, value).apply()
+    }
+
+    fun setArchiveLocalStats(value: Boolean) {
+        archiveLocalStats.value = value
+        prefs.edit().putBoolean(KEY_ARCHIVE_LOCAL_STATS, value).apply()
+    }
+
     fun setLastfmScrobbleEnabled(value: Boolean) {
         lastfmScrobbleEnabled.value = value
         if (!value) lastfmNowPlaying.value = false
@@ -3041,6 +3065,9 @@ object AppSettings {
     private const val KEY_SPOTIFY_SYNC_MIRROR_REMOVALS = "spotify_sync_mirror_removals"
     private const val KEY_SPOTIFY_SYNC_MEDIA_EXTRAS = "spotify_sync_media_extras"
     private const val KEY_SPOTIFY_SYNC_WIFI_ONLY = "spotify_sync_wifi_only"
+    private const val KEY_MUSIC_ARCHIVE_PATH = "music_archive_path"
+    private const val KEY_YOUTUBE_ARCHIVE_AUTO_SYNC = "youtube_archive_auto_sync"
+    private const val KEY_ARCHIVE_LOCAL_STATS = "archive_local_stats"
 
     private const val KEY_DISCORD_USERNAME = "discord_username"
     private const val KEY_DISCORD_NAME = "discord_name"

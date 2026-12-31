@@ -201,6 +201,8 @@ fun SettingsScreen(
     onAccountScrobbling: () -> Unit,
     onEqualizer: () -> Unit,
     onOpenReplay: () -> Unit,
+    /** Opens [MusicArchiveScreen] (File-First local library). */
+    onOpenMusicArchive: () -> Unit = {},
     /** Opens [DriveBackupScreen], under Backup and Restore. */
     onDriveBackup: () -> Unit,
     onLyricsSources: () -> Unit,
@@ -2047,6 +2049,15 @@ fun SettingsScreen(
                     title = replayTitle,
                     subtitle = stringResource(R.string.replay_subtitle),
                     onClick = onOpenReplay,
+                )
+            }
+            val archiveTitle = stringResource(R.string.archive_title)
+            row(archiveTitle, "local", "archive", "offline", "sync", "spotify", "youtube", "syncthing", "doctor") {
+                SettingsRow(
+                    icon = SfIcons.YourData,
+                    title = archiveTitle,
+                    subtitle = stringResource(R.string.archive_settings_subtitle),
+                    onClick = onOpenMusicArchive,
                 )
             }
             val workOutGenresTitle = stringResource(R.string.work_out_genres)

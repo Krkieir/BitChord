@@ -82,7 +82,9 @@ object ListeningRecorder {
         val counts = !playCounted && playedThisTrack >= threshold
         if (counts) playCounted = true
 
-        ListeningStats.record(enriched(song), step, counts)
+        val enrichedSong = enriched(song)
+        ListeningStats.record(enrichedSong, step, counts)
+        com.music.bitchord.data.archive.MusicArchive.recordListen(enrichedSong, step, counts)
 
         if (++samplesSinceFlush >= FLUSH_EVERY) {
             samplesSinceFlush = 0

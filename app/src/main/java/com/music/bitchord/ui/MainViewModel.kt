@@ -752,6 +752,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * registered, and people tap again.
      */
     fun setLike(videoId: String, status: LikeStatus) {
+        mirrorLocalLike(videoId, status == LikeStatus.LIKE)
         if (!requireSignIn()) return
         val previous = likeStatusOf(videoId)
         if (previous == status) return
@@ -774,6 +775,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     com.music.bitchord.connect.LanConnect.announceLike(videoId, previous)
                 },
             )
+        }
+    }
+
+    private fun mirrorLocalLike(videoId: String, liked: Boolean) {
+        val candidate = _detailStack.value.asReversed()
+            .firstNotNullOfOrNull { page -> (page.songs as? UiState.Success)?.data?.firstOrNull { it.videoId == videoId } }
+            ?: _library.value.let { state ->
+                (state as? UiState.Success)?.data?.let { page ->
+                    page.likedSongs.firstOrNull { it.videoId == videoId }
+                        ?: page.librarySongs.firstOrNull { it.videoId == videoId }
+                }
+            }
+            ?: com.music.bitchord.data.spotify.LocalPlaylistStore.playlists.value
+                .firstNotNullOfOrNull { pl -> pl.songs.firstOrNull { it.videoId == videoId } }
+        if (candidate != null) {
+            com.music.bitchord.data.archive.MusicArchive.setLocalLike(candidate, liked)
+        } else if (videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
+            val id = videoId.removePrefix(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)
+            com.music.bitchord.data.archive.MusicArchive.tracks.value[id]?.let { track ->
+                com.music.bitchord.data.archive.MusicArchive.setLocalLike(track.toSong(), liked)
+            }
         }
     }
 
@@ -3377,6 +3399,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return nonEmpty(LocalMediaRepository.present(context, playlist.songs)) {
                 text(if (playlist.isLiked) R.string.offline_liked_empty else R.string.offline_playlist_empty)
             }
+        }
+        if (browseId.startsWith(com.music.bitchord.data.archive.ARCHIVE_PLAYLIST_PREFIX)) {
+            val songs = com.music.bitchord.data.archive.MusicArchive.songsForPlaylist(browseId)
+            return nonEmpty(songs) { text(R.string.spotify_import_empty_playlist) }
         }
         com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)?.let { playlist ->
             return nonEmpty(playlist.songs) { text(R.string.spotify_import_empty_playlist) }

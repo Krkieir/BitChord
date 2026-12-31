@@ -234,6 +234,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // what lets it read a record that is already loaded rather than racing
         // the decode.
         PlaylistSync.init(this)
+        // Local File-First music archive (Connectome-style) — owns canonical
+        // tracks, playlists, annotations, likes, and stats independent of clouds.
+        com.music.bitchord.data.archive.MusicArchive.init(this)
+        com.music.bitchord.data.archive.YouTubeArchiveSync.init(this)
         // Automatically imports & keeps Spotify library in sync while connected.
         com.music.bitchord.data.spotify.SpotifyLibrarySync.init(this)
         // Before anything could run a scheduled backup: its worker reads the

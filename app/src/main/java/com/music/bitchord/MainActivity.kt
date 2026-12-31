@@ -1124,6 +1124,25 @@ private fun BitChordApp(
             browseId = playlist.browseId,
         )
     }
+    val archivePlaylists by com.music.bitchord.data.archive.MusicArchive.playlists.collectAsStateWithLifecycle()
+    val localSpotifyIds = remember(localPlaylists) { localPlaylists.mapNotNull { it.sourceSpotifyId }.toHashSet() }
+    val localRawIds = remember(localPlaylists) {
+        localPlaylists.map { "local_${com.music.bitchord.data.archive.ArchiveIds.safeFileName(it.id)}" }.toHashSet()
+    }
+    val archivePlaylistItems = archivePlaylists
+        .filterNot { pl ->
+            (pl.source == com.music.bitchord.data.archive.MediaProvider.SPOTIFY && pl.sourceId in localSpotifyIds) ||
+                pl.id in localRawIds
+        }
+        .map { pl ->
+            ShelfItem(
+                title = com.music.bitchord.data.archive.MusicArchive.effectiveTitle(pl),
+                subtitle = stringResource(R.string.local_playlist_subtitle, pl.trackIds.size),
+                thumbnailUrl = pl.imageUrl,
+                videoId = null,
+                browseId = pl.browseId,
+            )
+        }
     // What a browse id is recorded under in Downloads.collections, when it names
     // a release downloaded whole — see BrowseTarget.downloadId. A downloaded
     // playlist's own page and its card both carry the id under the
@@ -1157,6 +1176,15 @@ private fun BitChordApp(
         val openPage = topDetail ?: return@LaunchedEffect
         if (openPage.songs !is UiState.Loading &&
             com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(openPage.browseId) != null
+        ) {
+            viewModel.reloadLocalDetail(openPage.browseId)
+        }
+    }
+    // Reload open local File-First archive playlists when sync or annotations change.
+    LaunchedEffect(topDetail?.browseId, archivePlaylists) {
+        val openPage = topDetail ?: return@LaunchedEffect
+        if (openPage.songs !is UiState.Loading &&
+            openPage.browseId.startsWith(com.music.bitchord.data.archive.ARCHIVE_PLAYLIST_PREFIX)
         ) {
             viewModel.reloadLocalDetail(openPage.browseId)
         }
@@ -1650,12 +1678,32 @@ private fun BitChordApp(
         // A Spotify page lists songs it has not found on YouTube Music yet (or
         // never will); those can't be queued, so play the rest in their order.
         if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify == true) return
-        val songs = allSongs.filterNot { it.isUnresolvedSpotify }
-        val index = songs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+        val rawSongs = allSongs.filterNot { it.isUnresolvedSpotify }
+        val rawIndex = rawSongs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
         playRequestGeneration++
         activeRadioSeed = null
         scope.launch {
             if (refusedByHost()) return@launch
+            // Resolve any canonical archive tracks (`arc:<id>`) on demand —
+            // no full audio download required to stream them.
+            val songs = if (rawSongs.any { it.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX) }) {
+                rawSongs.mapNotNull { item ->
+                    if (item.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
+                        com.music.bitchord.data.archive.MusicArchive.resolvePlayableSong(item)
+                    } else {
+                        item
+                    }
+                }
+            } else {
+                rawSongs
+            }
+            if (songs.isEmpty()) return@launch
+            val tapped = rawSongs.getOrNull(rawIndex)
+            val index = if (tapped != null && !tapped.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
+                songs.indexOfFirst { it.videoId == tapped.videoId }.takeIf { it >= 0 } ?: 0
+            } else {
+                rawIndex.coerceIn(0, songs.lastIndex)
+            }
             val c = controller ?: return@launch
             val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
                 ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
@@ -3319,6 +3367,11 @@ private fun BitChordApp(
                                     listState = replayListState,
                                     landingPage = replayLandingPage,
                                 )
+                            } else if (pageRoute == AppRoute.MusicArchive) {
+                                com.music.bitchord.ui.screens.MusicArchiveScreen(
+                                    onOpenSpotify = { navigator.push(AppRoute.Spotify) },
+                                    contentPadding = listPadding,
+                                )
                             } else if (pageRoute == AppRoute.Spotify) {
                                 SpotifyLibraryScreen(
                                     onOpenPlaylist = { playlist ->
@@ -3469,6 +3522,7 @@ private fun BitChordApp(
                                         replayLandingPage = ReplayStoryPage.INTRO
                                         navigator.push(AppRoute.Replay)
                                     },
+                                    onOpenMusicArchive = { navigator.push(AppRoute.MusicArchive) },
                                     onDriveBackup = { navigator.push(AppRoute.DriveBackup) },
                                     onLyricsSources = { showLyricsSources = true },
                                     onCustomizeHome = { showHomeLayoutEditor = true },
@@ -4085,7 +4139,7 @@ private fun BitChordApp(
                                     pullState = libraryPull,
                                     contentPadding = listPadding,
                                     links = libraryLinks(),
-                                    deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                                    deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems + archivePlaylistItems,
                                 )
                             }
                         }
@@ -4176,6 +4230,7 @@ private fun BitChordApp(
                     FrostedTopBar(
                         title = when (route) {
                             AppRoute.Spotify -> stringResource(R.string.spotify)
+                            AppRoute.MusicArchive -> stringResource(R.string.archive_title)
                             AppRoute.Downloads -> stringResource(R.string.downloads)
                             AppRoute.Discord -> "Discord"
                             AppRoute.History -> stringResource(R.string.history)
