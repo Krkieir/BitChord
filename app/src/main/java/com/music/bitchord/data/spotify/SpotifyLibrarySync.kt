@@ -483,6 +483,15 @@ object SpotifyLibrarySync {
                             resolvedSongs = trackCache,
                             fallbackArt = action.playlist.imageUrl,
                         )
+                        // Persist to MusicArchive BEFORE publishing to LocalPlaylistStore
+                        // so every arc:<id> row displayed in UI already exists in archive.
+                        MusicArchive.recordSpotifyPlaylist(
+                            playlist = action.playlist,
+                            spotifyTracks = action.tracks,
+                            resolvedBySpotifyId = trackCache,
+                            refresh = false,
+                        )
+                        archiveDirty = true
                         LocalPlaylistStore.upsertSpotifyPlaylist(
                             spotifyId = action.playlist.id,
                             title = action.playlist.name,
@@ -491,13 +500,6 @@ object SpotifyLibrarySync {
                             songs = songs,
                             syncedAt = now,
                         )
-                        MusicArchive.recordSpotifyPlaylist(
-                            playlist = action.playlist,
-                            spotifyTracks = action.tracks,
-                            resolvedBySpotifyId = trackCache,
-                            refresh = false,
-                        )
-                        archiveDirty = true
                         playlistSnapshots[action.playlist.id] = SyncedPlaylistSnapshot(
                             spotifyId = action.playlist.id,
                             title = action.playlist.name,

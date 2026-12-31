@@ -407,11 +407,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 
 /** A full first screen of a native YouTube Music radio before AutoPlay tops it up. */
@@ -1687,54 +1684,12 @@ private fun BitChordApp(
         activeRadioSeed = null
         scope.launch {
             if (refusedByHost()) return@launch
-            // Resolve canonical archive tracks (`arc:<id>`) on demand — no full
-            // audio download required. Resolve the tapped track FIRST so playback
-            // starts immediately, then resolve already-cached rows instantly plus
-            // a small nearby window in parallel instead of blocking on 500 tracks.
-            val hasArchiveTracks = rawSongs.any { it.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX) }
-            val (songs, index) = if (hasArchiveTracks) {
-                val tapped = rawSongs.getOrNull(rawIndex)
-                val resolvedTapped = tapped?.let { item ->
-                    if (item.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
-                        com.music.bitchord.data.archive.MusicArchive.resolvePlayableSong(item)
-                    } else item
-                }
-                val windowStart = (rawIndex - 2).coerceAtLeast(0)
-                val windowEnd = (rawIndex + 12).coerceAtMost(rawSongs.lastIndex)
-                val archiveTracks = com.music.bitchord.data.archive.MusicArchive.tracks.value
-                val gate = kotlinx.coroutines.sync.Semaphore(6)
-                val resolvedList = kotlinx.coroutines.coroutineScope {
-                    rawSongs.mapIndexed { i, item ->
-                        if (!item.videoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
-                            async { item }
-                        } else if (i == rawIndex) {
-                            async { resolvedTapped }
-                        } else {
-                            val tid = item.videoId.removePrefix(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)
-                            val cached = archiveTracks[tid]
-                            val hasCachedRef = !cached?.refs?.youtubeVideoId.isNullOrBlank() || !cached?.refs?.localUri.isNullOrBlank()
-                            if (hasCachedRef) {
-                                async { cached?.toSong() }
-                            } else if (i in windowStart..windowEnd) {
-                                async(kotlinx.coroutines.Dispatchers.IO) {
-                                    gate.withPermit {
-                                        com.music.bitchord.data.archive.MusicArchive.resolvePlayableSong(item)
-                                    }
-                                }
-                            } else {
-                                async { null }
-                            }
-                        }
-                    }.awaitAll().filterNotNull()
-                }
-                val targetId = resolvedTapped?.videoId
-                val resolvedIndex = if (targetId != null) {
-                    resolvedList.indexOfFirst { it.videoId == targetId }.takeIf { it >= 0 } ?: 0
-                } else 0
-                resolvedList to resolvedIndex
-            } else {
-                rawSongs to (rawSongs.getOrNull(rawIndex)?.let { t -> rawSongs.indexOfFirst { it.videoId == t.videoId }.takeIf { it >= 0 } } ?: 0)
-            }
+            // Canonical archive tracks (`arc:<id>`) are resolved lazily inside
+            // PlaybackService's ResolvingDataSource right when ExoPlayer opens
+            // them — so tapping Play starts immediately without blocking on
+            // searching the whole playlist up front.
+            val songs = rawSongs
+            val index = rawIndex.coerceIn(0, songs.lastIndex.coerceAtLeast(0))
             if (songs.isEmpty()) return@launch
             val c = controller ?: return@launch
             val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }

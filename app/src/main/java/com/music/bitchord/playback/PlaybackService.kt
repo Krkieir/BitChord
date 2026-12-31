@@ -1946,8 +1946,37 @@ class PlaybackService : MediaLibraryService() {
                     )
                     .build()
             }
-            val videoId = dataSpec.uri.getQueryParameter("v")
+            val rawVideoId = dataSpec.uri.getQueryParameter("v")
                 ?: return@Resolver dataSpec
+            // Canonical archive tracks (`arc:<id>`) imported lazily from Spotify
+            // resolve to a playable YouTube videoId right at stream time — so
+            // syncing takes seconds and playback starts immediately on tap.
+            val videoId = if (rawVideoId.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)) {
+                val title = dataSpec.uri.getQueryParameter("n").orEmpty()
+                val artist = dataSpec.uri.getQueryParameter("a").orEmpty()
+                val album = dataSpec.uri.getQueryParameter("l")
+                val durationSec = dataSpec.uri.getQueryParameter("d")?.toIntOrNull()
+                val durationText = durationSec?.takeIf { it > 0 }?.let { "%d:%02d".format(it / 60, it % 60) }
+                val placeholder = Song(
+                    videoId = rawVideoId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = null,
+                    durationText = durationText,
+                    albumName = album,
+                )
+                val resolved = runBlocking(about) {
+                    withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                        com.music.bitchord.data.archive.MusicArchive.resolvePlayableSong(placeholder)
+                    }
+                }
+                val resolvedId = resolved?.videoId?.takeIf {
+                    it.isNotBlank() && !it.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)
+                } ?: throw java.io.IOException("Could not resolve archive track $rawVideoId ($title - $artist)")
+                resolvedId
+            } else {
+                rawVideoId
+            }
             // Direct Source Stream holds every playback open of a track that
             // is neither playing nor next inside the window: read-ahead and
             // ExoPlayer's own early preparation of the next item alike. Not

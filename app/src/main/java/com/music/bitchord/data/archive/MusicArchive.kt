@@ -365,44 +365,102 @@ object MusicArchive {
      * 2. Track's known local URI (`refs.localUri`)
      * 3. User-pinned YouTube videoId (`annotations/tracks/<id>.json`)
      * 4. Track's cached YouTube videoId (`refs.youtubeVideoId`)
-     * 5. Live YouTube Music search (result cached into `track.refs`, never overwriting annotations)
+     * 5. Live YouTube Music search (with fallbacks; cached into `track.refs` + memory)
+     *
+     * Never fails solely because the track JSON wasn't written yet — falls back
+     * directly to [song]'s title/artist/album/duration metadata.
      */
     suspend fun resolvePlayableSong(song: Song): Song? = withContext(Dispatchers.IO) {
         if (!song.videoId.startsWith(ARCHIVE_TRACK_PREFIX)) return@withContext song
         val trackId = song.videoId.removePrefix(ARCHIVE_TRACK_PREFIX)
-        val s = requireStore() ?: return@withContext null
-        val track = s.getTrack(trackId) ?: return@withContext null
-        val ann = s.getTrackAnnotation(trackId)
+        val s = requireStore()
+        val track = s?.getTrack(trackId) ?: _tracks.value[trackId]
+        val ann = s?.getTrackAnnotation(trackId)
 
         val local = ann?.pinnedLocalUri?.takeIf { it.isNotBlank() }
-            ?: track.refs.localUri?.takeIf { it.isNotBlank() }
+            ?: track?.refs?.localUri?.takeIf { it.isNotBlank() }
+            ?: song.localUri?.takeIf { it.isNotBlank() }
         if (local != null) {
-            return@withContext track.toSong(overrideLocalUri = local, customTitle = ann?.customTitle)
+            return@withContext track?.toSong(overrideLocalUri = local, customTitle = ann?.customTitle)
+                ?: song.copy(localUri = local)
         }
 
         val ytId = ann?.pinnedVideoId?.takeIf { it.isNotBlank() }
-            ?: track.refs.youtubeVideoId?.takeIf { it.isNotBlank() }
+            ?: track?.refs?.youtubeVideoId?.takeIf { it.isNotBlank() }
         if (ytId != null) {
-            return@withContext track.toSong(overrideVideoId = ytId, customTitle = ann?.customTitle)
+            return@withContext track?.toSong(overrideVideoId = ytId, customTitle = ann?.customTitle)
+                ?: song.copy(videoId = ytId)
         }
 
-        val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
-        val candidates = YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
-            ?.filterIsInstance<SearchResult.Track>()
-            ?.map { it.song }
-            .orEmpty()
-        val match = TrackMatcher.best(
-            candidates,
-            TrackMatcher.Target(
-                title = track.title,
-                artist = track.artist,
-                durationSec = track.durationMs.takeIf { it > 0L }?.div(1000L)?.toInt(),
-                album = track.album,
-            ),
-        ) ?: candidates.firstOrNull() ?: return@withContext null
+        val title = (track?.title ?: song.title).trim()
+        val artist = (track?.artist ?: song.artist).trim()
+        val album = track?.album ?: song.albumName
+        val durationSec = track?.durationMs?.takeIf { it > 0L }?.div(1000L)?.toInt()
+            ?: song.durationMillis().takeIf { it > 0L }?.div(1000L)?.toInt()
+        val artwork = track?.artworkUrl ?: song.thumbnailUrl
 
-        s.attachProviderRefs(trackId, ProviderRefs(youtubeVideoId = match.videoId))
-        match.copy(thumbnailUrl = match.thumbnailUrl ?: track.artworkUrl)
+        if (title.isBlank()) {
+            Log.w(TAG, "Cannot resolve arc track $trackId: blank title")
+            return@withContext null
+        }
+
+        val primaryArtist = artist.substringBefore(",").substringBefore("&").trim()
+        val target = TrackMatcher.Target(
+            title = title,
+            artist = artist,
+            durationSec = durationSec,
+            album = album,
+        )
+
+        val attempts = buildList {
+            add(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ") to SearchFilter.SONGS)
+            if (primaryArtist.isNotBlank() && primaryArtist != artist) {
+                add("$title $primaryArtist" to SearchFilter.SONGS)
+            }
+            add(listOf(title, primaryArtist).filter { it.isNotBlank() }.joinToString(" ") to SearchFilter.ALL)
+            if (artist.isNotBlank()) {
+                add(title to SearchFilter.SONGS)
+            }
+        }.distinct()
+
+        var match: Song? = null
+        for ((query, filter) in attempts) {
+            val rows = YtMusicRepository.search(query, filter).getOrNull().orEmpty()
+            val candidates = rows.mapNotNull { row ->
+                when (row) {
+                    is SearchResult.Track -> row.song
+                    is SearchResult.TopTrack -> row.song
+                    else -> null
+                }
+            }.filter { it.videoId.isNotBlank() && !it.videoId.startsWith(ARCHIVE_TRACK_PREFIX) }
+            if (candidates.isEmpty()) continue
+            match = TrackMatcher.best(candidates, target) ?: candidates.firstOrNull()
+            if (match != null) break
+        }
+
+        if (match == null) {
+            Log.w(TAG, "No YouTube Music match found for '$title' by '$artist' ($trackId)")
+            return@withContext null
+        }
+
+        // Persist and update in-memory cache so the next play is instant (0ms).
+        if (s != null) {
+            val updated = s.attachProviderRefs(trackId, ProviderRefs(youtubeVideoId = match.videoId))
+                ?: s.upsertTrack(
+                    canonicalTrackOf(
+                        song.copy(
+                            videoId = match.videoId,
+                            title = title,
+                            artist = artist,
+                            albumName = album,
+                            thumbnailUrl = artwork ?: match.thumbnailUrl,
+                        ),
+                    ),
+                )
+            _tracks.value = _tracks.value + (updated.id to updated)
+        }
+        Log.d(TAG, "Resolved arc track '$title' -> ${match.videoId}")
+        match.copy(thumbnailUrl = match.thumbnailUrl ?: artwork)
     }
 
     // ---- Local canonical listening stats -------------------------------------
