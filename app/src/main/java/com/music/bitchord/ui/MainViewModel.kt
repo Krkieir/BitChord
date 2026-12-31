@@ -3402,9 +3402,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (browseId.startsWith(com.music.bitchord.data.archive.ARCHIVE_PLAYLIST_PREFIX)) {
             val songs = com.music.bitchord.data.archive.MusicArchive.songsForPlaylist(browseId)
+            // Silently pre-resolve the first screen of tracks so tapping Play is instant.
+            com.music.bitchord.data.archive.MusicArchive.prefetchTracks(songs, limit = 20)
             return nonEmpty(songs) { text(R.string.spotify_import_empty_playlist) }
         }
         com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)?.let { playlist ->
+            com.music.bitchord.data.archive.MusicArchive.prefetchTracks(playlist.songs, limit = 20)
             return nonEmpty(playlist.songs) { text(R.string.spotify_import_empty_playlist) }
         }
         remoteLibrary(browseId)?.let { return remoteSongsState(it) }

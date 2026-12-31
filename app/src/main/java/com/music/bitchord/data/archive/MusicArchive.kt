@@ -17,19 +17,27 @@ import com.music.bitchord.data.spotify.SpotifyArtist
 import com.music.bitchord.data.spotify.SpotifyPlaylist
 import com.music.bitchord.data.spotify.SpotifyTrack
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Android owner of the local File-First [MusicArchiveStore].
@@ -46,9 +54,12 @@ object MusicArchive {
 
     private const val TAG = "MusicArchive"
     private const val DEFAULT_DIR_NAME = "music_archive"
+    private const val SEARCH_ATTEMPT_TIMEOUT_MS = 4_500L
+    private const val PREFETCH_CONCURRENCY = 4
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initLock = Mutex()
+    private val inFlightResolves = ConcurrentHashMap<String, Deferred<Song?>>()
     private val MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM")
     private val DAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
@@ -360,19 +371,86 @@ object MusicArchive {
      * Resolves a canonical `arc:<trackId>` row to a streamable [Song] **without
      * downloading the audio file**.
      *
-     * Priority:
-     * 1. User-pinned local URI (`annotations/tracks/<id>.json`)
-     * 2. Track's known local URI (`refs.localUri`)
-     * 3. User-pinned YouTube videoId (`annotations/tracks/<id>.json`)
-     * 4. Track's cached YouTube videoId (`refs.youtubeVideoId`)
-     * 5. Live YouTube Music search (with fallbacks; cached into `track.refs` + memory)
-     *
-     * Never fails solely because the track JSON wasn't written yet — falls back
-     * directly to [song]'s title/artist/album/duration metadata.
+     * Fast-path features:
+     * - Checks in-memory `_tracks` + annotation cache first (0ms hit).
+     * - Deduplicates concurrent resolves for the same `trackId` (player +
+     *   Automix analysis + prefetcher share ONE single HTTP search).
+     * - Queries `title + primaryArtist` FIRST (hits YT Music far more reliably
+     *   than comma-separated multi-artist credits) with a strict per-attempt
+     *   timeout so slow searches fail over fast instead of hanging playback.
      */
-    suspend fun resolvePlayableSong(song: Song): Song? = withContext(Dispatchers.IO) {
-        if (!song.videoId.startsWith(ARCHIVE_TRACK_PREFIX)) return@withContext song
+    suspend fun resolvePlayableSong(song: Song): Song? {
+        if (!song.videoId.startsWith(ARCHIVE_TRACK_PREFIX)) return song
         val trackId = song.videoId.removePrefix(ARCHIVE_TRACK_PREFIX)
+
+        // Fast 0ms in-memory check before allocating a Deferred.
+        quickCachedSong(trackId, song)?.let { return it }
+
+        val deferred = inFlightResolves.computeIfAbsent(trackId) {
+            scope.async(Dispatchers.IO) {
+                try {
+                    resolvePlayableSongUncached(trackId, song)
+                } finally {
+                    inFlightResolves.remove(trackId)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    /**
+     * Silently pre-resolves unresolved `arc:` tracks in the background so
+     * tapping Play later is instant (0ms search delay).
+     */
+    fun prefetchTracks(songs: List<Song>, limit: Int = 20) {
+        val pending = songs
+            .asSequence()
+            .filter { it.videoId.startsWith(ARCHIVE_TRACK_PREFIX) }
+            .filter { song ->
+                val tid = song.videoId.removePrefix(ARCHIVE_TRACK_PREFIX)
+                quickCachedSong(tid, song) == null && !inFlightResolves.containsKey(tid)
+            }
+            .distinctBy { it.videoId }
+            .take(limit)
+            .toList()
+        if (pending.isEmpty()) return
+        scope.launch {
+            val gate = Semaphore(PREFETCH_CONCURRENCY)
+            coroutineScope {
+                pending.map { song ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            runCatching { resolvePlayableSong(song) }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    private fun quickCachedSong(trackId: String, fallback: Song): Song? {
+        val track = _tracks.value[trackId]
+        val s = _store
+        val ann = s?.getTrackAnnotation(trackId)
+
+        val local = ann?.pinnedLocalUri?.takeIf { it.isNotBlank() }
+            ?: track?.refs?.localUri?.takeIf { it.isNotBlank() }
+            ?: fallback.localUri?.takeIf { it.isNotBlank() }
+        if (local != null) {
+            return track?.toSong(overrideLocalUri = local, customTitle = ann?.customTitle)
+                ?: fallback.copy(localUri = local)
+        }
+
+        val ytId = ann?.pinnedVideoId?.takeIf { it.isNotBlank() }
+            ?: track?.refs?.youtubeVideoId?.takeIf { it.isNotBlank() }
+        if (ytId != null) {
+            return track?.toSong(overrideVideoId = ytId, customTitle = ann?.customTitle)
+                ?: fallback.copy(videoId = ytId)
+        }
+        return null
+    }
+
+    private suspend fun resolvePlayableSongUncached(trackId: String, song: Song): Song? = withContext(Dispatchers.IO) {
         val s = requireStore()
         val track = s?.getTrack(trackId) ?: _tracks.value[trackId]
         val ann = s?.getTrackAnnotation(trackId)
@@ -404,7 +482,7 @@ object MusicArchive {
             return@withContext null
         }
 
-        val primaryArtist = artist.substringBefore(",").substringBefore("&").trim()
+        val primaryArtist = artist.substringBefore(",").substringBefore("&").substringBefore(" feat.").trim()
         val target = TrackMatcher.Target(
             title = title,
             artist = artist,
@@ -412,20 +490,22 @@ object MusicArchive {
             album = album,
         )
 
+        // Lead with `title + primaryArtist` — much higher first-hit rate on YT Music
+        // than multi-artist strings, avoiding wasted round trips.
         val attempts = buildList {
-            add(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ") to SearchFilter.SONGS)
-            if (primaryArtist.isNotBlank() && primaryArtist != artist) {
-                add("$title $primaryArtist" to SearchFilter.SONGS)
-            }
-            add(listOf(title, primaryArtist).filter { it.isNotBlank() }.joinToString(" ") to SearchFilter.ALL)
-            if (artist.isNotBlank()) {
-                add(title to SearchFilter.SONGS)
+            val primaryQuery = listOf(title, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
+            add(primaryQuery to SearchFilter.SONGS)
+            add(primaryQuery to SearchFilter.ALL)
+            if (artist.isNotBlank() && artist != primaryArtist) {
+                add("$title $artist" to SearchFilter.SONGS)
             }
         }.distinct()
 
         var match: Song? = null
         for ((query, filter) in attempts) {
-            val rows = YtMusicRepository.search(query, filter).getOrNull().orEmpty()
+            val rows = withTimeoutOrNull(SEARCH_ATTEMPT_TIMEOUT_MS) {
+                YtMusicRepository.search(query, filter).getOrNull()
+            }.orEmpty()
             val candidates = rows.mapNotNull { row ->
                 when (row) {
                     is SearchResult.Track -> row.song
@@ -443,7 +523,6 @@ object MusicArchive {
             return@withContext null
         }
 
-        // Persist and update in-memory cache so the next play is instant (0ms).
         if (s != null) {
             val updated = s.attachProviderRefs(trackId, ProviderRefs(youtubeVideoId = match.videoId))
                 ?: s.upsertTrack(

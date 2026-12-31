@@ -549,6 +549,15 @@ object SpotifyLibrarySync {
                 MusicArchive.refreshState()
             }
 
+            // Quietly warm up YouTube Music matches for the newest synced tracks
+            // AFTER sync finishes, so the sync UI stays instant (~2s) while plays
+            // become instant (0ms) too.
+            if (!force) {
+                val warmupSongs = LocalPlaylistStore.spotifyPlaylists()
+                    .flatMap { it.songs.take(25) }
+                MusicArchive.prefetchTracks(warmupSongs, limit = 60)
+            }
+
             val partialWarning = if (anyPlaylistFetchFailed) {
                 context.getString(R.string.spotify_sync_partial_error, failedPlaylistIds.size)
             } else {
