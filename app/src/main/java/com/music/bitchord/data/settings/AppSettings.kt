@@ -966,6 +966,16 @@ object AppSettings {
      */
     val resonanceThresholdPercent = MutableStateFlow(DEFAULT_RESONANCE_THRESHOLD_PERCENT)
     val spotifySpdcToken = MutableStateFlow("")
+    /** Automatically import and keep Spotify playlists, likes, albums, and artists synced. */
+    val spotifyAutoSync = MutableStateFlow(true)
+    /** Background WorkManager sync period in minutes (minimum 15). */
+    val spotifySyncIntervalMinutes = MutableStateFlow(15)
+    /** Remove tracks/playlists from synced local copies when deleted in Spotify. */
+    val spotifySyncMirrorRemovals = MutableStateFlow(true)
+    /** Also sync saved Spotify albums and followed artists. */
+    val spotifySyncMediaExtras = MutableStateFlow(true)
+    /** Restrict scheduled Spotify background sync to unmetered (Wi-Fi) networks. */
+    val spotifySyncWifiOnly = MutableStateFlow(false)
 
     // ── Discord Rich Presence ───────────────────────────────────────────
 
@@ -1425,6 +1435,11 @@ object AppSettings {
             prefs.getInt(KEY_RESONANCE_THRESHOLD_PERCENT, DEFAULT_RESONANCE_THRESHOLD_PERCENT)
                 .coerceIn(MIN_RESONANCE_THRESHOLD_PERCENT, MAX_RESONANCE_THRESHOLD_PERCENT)
         spotifySpdcToken.value = secret(KEY_SPOTIFY_SPDC_TOKEN)
+        spotifyAutoSync.value = prefs.getBoolean(KEY_SPOTIFY_AUTO_SYNC, true)
+        spotifySyncIntervalMinutes.value = prefs.getInt(KEY_SPOTIFY_SYNC_INTERVAL_MINUTES, 15).coerceAtLeast(15)
+        spotifySyncMirrorRemovals.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_MIRROR_REMOVALS, true)
+        spotifySyncMediaExtras.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_MEDIA_EXTRAS, true)
+        spotifySyncWifiOnly.value = prefs.getBoolean(KEY_SPOTIFY_SYNC_WIFI_ONLY, false)
         replayGenres.value = prefs.getBoolean(KEY_REPLAY_GENRES, true)
         filterNonMusicAudio.value = prefs.getBoolean(KEY_FILTER_NON_MUSIC_AUDIO, true)
         localMusicSort.value = readLocalMusicSort(KEY_LOCAL_MUSIC_SORT)
@@ -2288,6 +2303,32 @@ object AppSettings {
         SpotifyToken.invalidate()
     }
 
+    fun setSpotifyAutoSync(value: Boolean) {
+        spotifyAutoSync.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_AUTO_SYNC, value).apply()
+    }
+
+    fun setSpotifySyncIntervalMinutes(value: Int) {
+        val clamped = value.coerceAtLeast(15)
+        spotifySyncIntervalMinutes.value = clamped
+        prefs.edit().putInt(KEY_SPOTIFY_SYNC_INTERVAL_MINUTES, clamped).apply()
+    }
+
+    fun setSpotifySyncMirrorRemovals(value: Boolean) {
+        spotifySyncMirrorRemovals.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_SYNC_MIRROR_REMOVALS, value).apply()
+    }
+
+    fun setSpotifySyncMediaExtras(value: Boolean) {
+        spotifySyncMediaExtras.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_SYNC_MEDIA_EXTRAS, value).apply()
+    }
+
+    fun setSpotifySyncWifiOnly(value: Boolean) {
+        spotifySyncWifiOnly.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_SYNC_WIFI_ONLY, value).apply()
+    }
+
     fun setLastfmScrobbleEnabled(value: Boolean) {
         lastfmScrobbleEnabled.value = value
         if (!value) lastfmNowPlaying.value = false
@@ -2995,6 +3036,11 @@ object AppSettings {
     private const val KEY_RESONANCE_PRIMARY_ARTIST_ONLY = "resonance_primary_artist_only"
     private const val KEY_RESONANCE_THRESHOLD_PERCENT = "resonance_threshold_percent"
     private const val KEY_SPOTIFY_SPDC_TOKEN = "spotify_spdc_token"
+    private const val KEY_SPOTIFY_AUTO_SYNC = "spotify_auto_sync"
+    private const val KEY_SPOTIFY_SYNC_INTERVAL_MINUTES = "spotify_sync_interval_minutes"
+    private const val KEY_SPOTIFY_SYNC_MIRROR_REMOVALS = "spotify_sync_mirror_removals"
+    private const val KEY_SPOTIFY_SYNC_MEDIA_EXTRAS = "spotify_sync_media_extras"
+    private const val KEY_SPOTIFY_SYNC_WIFI_ONLY = "spotify_sync_wifi_only"
 
     private const val KEY_DISCORD_USERNAME = "discord_username"
     private const val KEY_DISCORD_NAME = "discord_name"

@@ -1118,7 +1118,8 @@ private fun BitChordApp(
         ShelfItem(
             title = playlist.title,
             subtitle = stringResource(R.string.local_playlist_subtitle, playlist.songs.size),
-            thumbnailUrl = playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+            thumbnailUrl = playlist.sourceImageUrl
+                ?: playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
             videoId = null,
             browseId = playlist.browseId,
         )
@@ -1150,6 +1151,16 @@ private fun BitChordApp(
     // An offline playlist's page is the store's, and follows it: a track
     // removed from its menu, or a like from the player, leaves no stale row.
     // Apart from the effect above so a like never re-lists the Downloads folder.
+    // Synced Spotify playlists and imported local playlists update live in
+    // place while open if a background sync adds, removes, or reorders tracks.
+    LaunchedEffect(topDetail?.browseId, localPlaylists) {
+        val openPage = topDetail ?: return@LaunchedEffect
+        if (openPage.songs !is UiState.Loading &&
+            com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(openPage.browseId) != null
+        ) {
+            viewModel.reloadLocalDetail(openPage.browseId)
+        }
+    }
     LaunchedEffect(topDetail?.browseId, offlinePlaylists) {
         val openPage = topDetail ?: return@LaunchedEffect
         if (openPage.songs !is UiState.Loading && OfflinePlaylists.isOfflinePlaylist(openPage.browseId)) {
@@ -3311,13 +3322,31 @@ private fun BitChordApp(
                             } else if (pageRoute == AppRoute.Spotify) {
                                 SpotifyLibraryScreen(
                                     onOpenPlaylist = { playlist ->
-                                        viewModel.openDetail(
-                                            browseId = SPOTIFY_PAGE_PREFIX + playlist.id,
-                                            title = playlist.name,
-                                            subtitle = playlist.owner ?: context.getString(R.string.spotify),
-                                            thumbnailUrl = playlist.imageUrl,
-                                            type = BrowseType.PLAYLIST,
-                                        )
+                                        val synced = com.music.bitchord.data.spotify.LocalPlaylistStore.getSpotifyPlaylist(playlist.id)
+                                        if (synced != null) {
+                                            viewModel.openDetail(
+                                                browseId = synced.browseId,
+                                                title = synced.title,
+                                                subtitle = synced.sourceOwner ?: context.getString(R.string.spotify),
+                                                thumbnailUrl = synced.sourceImageUrl
+                                                    ?: synced.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                                                type = BrowseType.PLAYLIST,
+                                            )
+                                        } else {
+                                            viewModel.openDetail(
+                                                browseId = SPOTIFY_PAGE_PREFIX + playlist.id,
+                                                title = playlist.name,
+                                                subtitle = playlist.owner ?: context.getString(R.string.spotify),
+                                                thumbnailUrl = playlist.imageUrl,
+                                                type = BrowseType.PLAYLIST,
+                                            )
+                                        }
+                                    },
+                                    onOpenAlbum = { album ->
+                                        openByName(null, album.name, album.artist, BrowseType.ALBUM, album.imageUrl)
+                                    },
+                                    onOpenArtist = { artist ->
+                                        openByName(null, artist.name, null, BrowseType.ARTIST, artist.imageUrl)
                                     },
                                     onOpenLogin = { showSpotifyLogin = true },
                                     onOpenTokenSetup = { showSpotifyCanvasAuth = true },

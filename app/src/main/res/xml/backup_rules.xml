@@ -35,4 +35,6 @@
     <!-- Other devices' listening and what this one last uploaded: Drive sync's, and re-fetched from Drive. -->
     <exclude domain="file" path="listening-peers/" />
     <exclude domain="file" path="listening-synced/" />
+    <!-- Derived cache of the signed-in Spotify library; re-fetched on sync. -->
+    <exclude domain="file" path="spotify_sync/" />
 </full-backup-content>

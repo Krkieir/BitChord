@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,6 +35,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.scrobbling.ResonanceManager
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.spotify.SpotifyLibrarySync
 import kotlin.math.roundToInt
 
 @Composable
@@ -74,7 +76,14 @@ fun AccountAndScrobblingScreen(
     val discordToken by AppSettings.discordToken.collectAsStateWithLifecycle()
     val discordUsername by AppSettings.discordUsername.collectAsStateWithLifecycle()
     val discordRpcEnabled by AppSettings.discordRpcEnabled.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val spotifyConnected by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()
+    val spotifyAutoSync by AppSettings.spotifyAutoSync.collectAsStateWithLifecycle()
+    val spotifySyncIntervalMinutes by AppSettings.spotifySyncIntervalMinutes.collectAsStateWithLifecycle()
+    val spotifySyncMirrorRemovals by AppSettings.spotifySyncMirrorRemovals.collectAsStateWithLifecycle()
+    val spotifySyncMediaExtras by AppSettings.spotifySyncMediaExtras.collectAsStateWithLifecycle()
+    val spotifySyncWifiOnly by AppSettings.spotifySyncWifiOnly.collectAsStateWithLifecycle()
+    val spotifySyncStatus by SpotifyLibrarySync.status.collectAsStateWithLifecycle()
     val youtubePremiumAudio by AppSettings.youtubePremiumAudio.collectAsStateWithLifecycle()
 
     Column(
@@ -139,10 +148,71 @@ fun AccountAndScrobblingScreen(
                 onClick = onOpenSpotify,
             )
             if (spotifyConnected.isNotBlank()) {
+                RowDivider()
+                SettingsRow(
+                    icon = SfIcons.Cached,
+                    title = stringResource(R.string.spotify_sync_auto),
+                    subtitle = stringResource(R.string.spotify_sync_auto_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = spotifyAutoSync,
+                            onCheckedChange = AppSettings::setSpotifyAutoSync,
+                        )
+                    },
+                    onClick = { AppSettings.setSpotifyAutoSync(!spotifyAutoSync) },
+                )
+                if (spotifyAutoSync) {
+                    val intervals = listOf(15, 60, 360, 720)
+                    val selectedIntervalIndex = intervals.indexOf(spotifySyncIntervalMinutes).takeIf { it >= 0 } ?: 0
+                    SegmentedControl(
+                        options = listOf(
+                            stringResource(R.string.spotify_interval_15m),
+                            stringResource(R.string.spotify_interval_1h),
+                            stringResource(R.string.spotify_interval_6h),
+                            stringResource(R.string.spotify_interval_12h),
+                        ),
+                        selectedIndex = selectedIntervalIndex,
+                        onSelect = { AppSettings.setSpotifySyncIntervalMinutes(intervals[it]) },
+                        modifier = Modifier.padding(start = 52.dp, end = 16.dp, bottom = 12.dp),
+                    )
+                    RowDivider()
+                    SettingsSubRow(
+                        title = stringResource(R.string.spotify_sync_mirror_removals),
+                        subtitle = stringResource(R.string.spotify_sync_mirror_removals_subtitle),
+                        checked = spotifySyncMirrorRemovals,
+                        onCheckedChange = AppSettings::setSpotifySyncMirrorRemovals,
+                    )
+                    RowDivider()
+                    SettingsSubRow(
+                        title = stringResource(R.string.spotify_sync_media_extras),
+                        subtitle = stringResource(R.string.spotify_sync_media_extras_subtitle),
+                        checked = spotifySyncMediaExtras,
+                        onCheckedChange = AppSettings::setSpotifySyncMediaExtras,
+                    )
+                    RowDivider()
+                    SettingsSubRow(
+                        title = stringResource(R.string.spotify_sync_wifi_only),
+                        subtitle = stringResource(R.string.spotify_sync_wifi_only_subtitle),
+                        checked = spotifySyncWifiOnly,
+                        onCheckedChange = AppSettings::setSpotifySyncWifiOnly,
+                    )
+                }
+                RowDivider()
+                SettingsRow(
+                    icon = SfIcons.Cached,
+                    title = stringResource(
+                        if (spotifySyncStatus.running) R.string.spotify_sync_in_progress
+                        else R.string.spotify_sync_now,
+                    ),
+                    subtitle = spotifySyncStatusText(spotifySyncStatus),
+                    enabled = !spotifySyncStatus.running,
+                    onClick = { SpotifyLibrarySync.syncNow(context, force = false) },
+                )
                 FullWidthDivider()
                 DestructiveRow(
                     label = stringResource(R.string.spotify_disconnect),
                     onClick = {
+                        SpotifyLibrarySync.onDisconnected(context)
                         clearSpotifyWebSession()
                         AppSettings.setSpotifySpdcToken("")
                     },

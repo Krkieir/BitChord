@@ -40,6 +40,19 @@ data class SpotifyTrack(
     val imageUrl: String?,
 )
 
+data class SpotifyAlbum(
+    val id: String,
+    val name: String,
+    val artist: String,
+    val imageUrl: String?,
+)
+
+data class SpotifyArtist(
+    val id: String,
+    val name: String,
+    val imageUrl: String?,
+)
+
 object SpotifyLibrary {
     /** The web player's bearer, and its client token when there is one. */
     class Tokens(val bearer: String, val clientToken: String?)
@@ -111,6 +124,130 @@ object SpotifyLibrary {
             if (raw == 0 || offset >= total) break
         }
         collected
+    }
+
+    /** Every saved album in the library, however many pages it takes. */
+    suspend fun savedAlbums(): List<SpotifyAlbum> = withContext(Dispatchers.IO) {
+        val headers = authHeaders()
+        runCatching {
+            val collected = mutableListOf<SpotifyAlbum>()
+            var offset = 0
+            while (true) {
+                val (items, total, raw) = albumPage(headers, offset)
+                collected += items
+                offset += raw
+                if (raw == 0 || offset >= total) break
+            }
+            collected
+        }.getOrElse {
+            restAlbums(headers)
+        }
+    }
+
+    /** Every followed artist in the library, however many pages it takes. */
+    suspend fun followedArtists(): List<SpotifyArtist> = withContext(Dispatchers.IO) {
+        val headers = authHeaders()
+        runCatching {
+            val collected = mutableListOf<SpotifyArtist>()
+            var offset = 0
+            while (true) {
+                val (items, total, raw) = artistPage(headers, offset)
+                collected += items
+                offset += raw
+                if (raw == 0 || offset >= total) break
+            }
+            collected
+        }.getOrElse {
+            restArtists(headers)
+        }
+    }
+
+    private fun albumPage(headers: Map<String, String>, offset: Int): Triple<List<SpotifyAlbum>, Int, Int> {
+        val variables = buildJsonObject {
+            putJsonArray("filters") { add("Albums") }
+            put("order", null as String?)
+            put("textFilter", "")
+            putJsonArray("features") {
+                add("LIKED_SONGS")
+                add("YOUR_EPISODES_V2")
+                add("PRERELEASES")
+                add("EVENTS")
+            }
+            put("limit", 50)
+            put("offset", offset)
+            put("flatten", true)
+            putJsonArray("expandedFolders") {}
+            put("folderUri", null as String?)
+            put("includeFoldersWhenFlattening", false)
+        }
+        return parseAlbumPage(gql("libraryV3", LIBRARY, variables, headers))
+    }
+
+    private fun artistPage(headers: Map<String, String>, offset: Int): Triple<List<SpotifyArtist>, Int, Int> {
+        val variables = buildJsonObject {
+            putJsonArray("filters") { add("Artists") }
+            put("order", null as String?)
+            put("textFilter", "")
+            putJsonArray("features") {
+                add("LIKED_SONGS")
+                add("YOUR_EPISODES_V2")
+                add("PRERELEASES")
+                add("EVENTS")
+            }
+            put("limit", 50)
+            put("offset", offset)
+            put("flatten", true)
+            putJsonArray("expandedFolders") {}
+            put("folderUri", null as String?)
+            put("includeFoldersWhenFlattening", false)
+        }
+        return parseArtistPage(gql("libraryV3", LIBRARY, variables, headers))
+    }
+
+    private fun restAlbums(headers: Map<String, String>): List<SpotifyAlbum> {
+        val collected = mutableListOf<SpotifyAlbum>()
+        var offset = 0
+        while (true) {
+            val root = restGet("https://api.spotify.com/v1/me/albums?limit=50&offset=$offset", headers)
+            val (items, total, raw) = parseRestAlbumsPage(root)
+            collected += items
+            offset += raw
+            if (raw == 0 || offset >= total) break
+        }
+        return collected
+    }
+
+    private fun restArtists(headers: Map<String, String>): List<SpotifyArtist> {
+        val collected = mutableListOf<SpotifyArtist>()
+        var after: String? = null
+        while (true) {
+            val url = buildString {
+                append("https://api.spotify.com/v1/me/following?type=artist&limit=50")
+                if (!after.isNullOrBlank()) append("&after=").append(after)
+            }
+            val root = restGet(url, headers)
+            val (items, nextCursor) = parseRestArtistsPage(root)
+            collected += items
+            if (items.isEmpty() || nextCursor.isNullOrBlank() || nextCursor == after) break
+            after = nextCursor
+        }
+        return collected
+    }
+
+    private fun restGet(url: String, headers: Map<String, String>): JsonObject {
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .apply { headers.forEach { (name, value) -> header(name, value) } }
+            .build()
+        val text = Http.client.newCall(request).execute().use { response ->
+            val payload = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Spotify request failed (${response.code})")
+            }
+            payload
+        }
+        return json.parseToJsonElement(text).jsonObject
     }
 
     private fun playlistPage(headers: Map<String, String>, offset: Int): Triple<List<SpotifyPlaylist>, Int, Int> {
@@ -292,6 +429,105 @@ internal fun parseLikedPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
     }
     return Triple(items, tracks.int("totalCount") ?: rawItems.size, rawItems.size)
 }
+
+/** The saved albums kept, the library's total, and how many entries the page held before filtering. */
+internal fun parseAlbumPage(root: JsonObject): Triple<List<SpotifyAlbum>, Int, Int> {
+    val library = root.obj("data")?.obj("me")?.obj("libraryV3")
+        ?: throw IllegalStateException("Spotify library response was empty")
+    val rawItems = library.arr("items").orEmpty()
+    val items = rawItems.mapNotNull { element ->
+        val wrapper = element.jsonObject.obj("item") ?: return@mapNotNull null
+        val typeName = wrapper.str("__typename").orEmpty()
+        if (!typeName.contains("Album", ignoreCase = true)) return@mapNotNull null
+        val data = wrapper.obj("data") ?: return@mapNotNull null
+        val name = data.str("name").orEmpty()
+        if (name.isBlank()) return@mapNotNull null
+        val uri = wrapper.str("_uri") ?: data.str("uri") ?: return@mapNotNull null
+        val artist = data.obj("artists")?.arr("items").orEmpty().mapNotNull { artist ->
+            artist.jsonObject.obj("profile")?.str("name")?.takeIf { it.isNotBlank() }
+        }.joinToString(", ")
+        SpotifyAlbum(
+            id = uri.substringAfterLast(":"),
+            name = name,
+            artist = artist,
+            imageUrl = largestSourceArray(data.obj("coverArt")?.arr("sources")),
+        )
+    }
+    return Triple(items, library.int("totalCount") ?: rawItems.size, rawItems.size)
+}
+
+/** The followed artists kept, the library's total, and how many entries the page held before filtering. */
+internal fun parseArtistPage(root: JsonObject): Triple<List<SpotifyArtist>, Int, Int> {
+    val library = root.obj("data")?.obj("me")?.obj("libraryV3")
+        ?: throw IllegalStateException("Spotify library response was empty")
+    val rawItems = library.arr("items").orEmpty()
+    val items = rawItems.mapNotNull { element ->
+        val wrapper = element.jsonObject.obj("item") ?: return@mapNotNull null
+        val typeName = wrapper.str("__typename").orEmpty()
+        if (!typeName.contains("Artist", ignoreCase = true)) return@mapNotNull null
+        val data = wrapper.obj("data") ?: return@mapNotNull null
+        val name = data.obj("profile")?.str("name") ?: data.str("name") ?: return@mapNotNull null
+        if (name.isBlank()) return@mapNotNull null
+        val uri = wrapper.str("_uri") ?: data.str("uri") ?: return@mapNotNull null
+        val avatar = data.obj("visuals")?.obj("avatarImage")?.arr("sources")
+            ?: data.obj("images")?.arr("sources")
+        SpotifyArtist(
+            id = uri.substringAfterLast(":"),
+            name = name,
+            imageUrl = largestSourceArray(avatar),
+        )
+    }
+    return Triple(items, library.int("totalCount") ?: rawItems.size, rawItems.size)
+}
+
+/** Parses `/v1/me/albums` JSON into (albums, total, rawCount). */
+internal fun parseRestAlbumsPage(root: JsonObject): Triple<List<SpotifyAlbum>, Int, Int> {
+    val rawItems = root.arr("items").orEmpty()
+    val items = rawItems.mapNotNull { element ->
+        val album = element.jsonObject.obj("album") ?: element.jsonObject
+        val id = album.str("id") ?: return@mapNotNull null
+        val name = album.str("name").orEmpty()
+        if (name.isBlank()) return@mapNotNull null
+        val artist = album.arr("artists").orEmpty().mapNotNull {
+            it.jsonObject.str("name")?.takeIf { n -> n.isNotBlank() }
+        }.joinToString(", ")
+        SpotifyAlbum(
+            id = id,
+            name = name,
+            artist = artist,
+            imageUrl = largestSourceArray(album.arr("images")),
+        )
+    }
+    return Triple(items, root.int("total") ?: rawItems.size, rawItems.size)
+}
+
+/** Parses `/v1/me/following?type=artist` JSON into (artists, afterCursor). */
+internal fun parseRestArtistsPage(root: JsonObject): Pair<List<SpotifyArtist>, String?> {
+    val artistsObj = root.obj("artists") ?: return emptyList<SpotifyArtist>() to null
+    val rawItems = artistsObj.arr("items").orEmpty()
+    val items = rawItems.mapNotNull { element ->
+        val artist = element.jsonObject
+        val id = artist.str("id") ?: return@mapNotNull null
+        val name = artist.str("name").orEmpty()
+        if (name.isBlank()) return@mapNotNull null
+        SpotifyArtist(
+            id = id,
+            name = name,
+            imageUrl = largestSourceArray(artist.arr("images")),
+        )
+    }
+    val nextCursor = artistsObj.obj("cursors")?.str("after")
+    return items to nextCursor
+}
+
+private fun largestSourceArray(sources: JsonArray?): String? =
+    sources
+        ?.mapNotNull { source ->
+            val url = source.jsonObject.str("url") ?: return@mapNotNull null
+            url to (source.jsonObject.int("width") ?: 0)
+        }
+        ?.maxByOrNull { it.second }
+        ?.first
 
 /**
  * The widest source of an image's first entry. Spotify lists a playlist's
