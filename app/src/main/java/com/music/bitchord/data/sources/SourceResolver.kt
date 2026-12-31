@@ -283,6 +283,20 @@ object SourceResolver {
      * runs with sound already playing and is where a slow source's better answer
      * gets its hearing.
      */
+    /**
+     * Tries every active non-YouTube playback source (JioSaavn, addons, modules)
+     * regardless of rank — used as a fallback when a canonical archive/Spotify
+     * track cannot be found on YouTube Music (missing, region-locked, or blocked).
+     */
+    suspend fun resolveFromNonYouTubeSources(target: TrackMatcher.Target): Pair<String, SourceStream>? {
+        if (target.title.isBlank()) return null
+        val others = SourceRegistry.activeForPlayback().filter { it.kind != SourceKind.YOUTUBE }
+        if (others.isEmpty()) return null
+        val (source, stream) = bestAcross(others, target, requestForNow()) ?: return null
+        val name = SourceRegistry.config(source.configId)?.displayName ?: source.kind.name
+        return name to stream
+    }
+
     suspend fun substituteForYouTube(target: TrackMatcher.Target): SourceStream? {
         // Video rows always use YouTube's own stream unless the listener
         // explicitly converts the current item in the player. A module match

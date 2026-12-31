@@ -1972,7 +1972,28 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val resolvedId = resolved?.videoId?.takeIf {
                     it.isNotBlank() && !it.startsWith(com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX)
-                } ?: throw java.io.IOException("Could not resolve archive track $rawVideoId ($title - $artist)")
+                }
+                if (resolvedId == null) {
+                    // Track missing or unreachable on YouTube Music: try any active
+                    // non-YouTube source (JioSaavn, addons, modules) before giving up.
+                    val fallback = runBlocking(about) {
+                        withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                            SourceResolver.resolveFromNonYouTubeSources(SourceResolver.targetIn(dataSpec.uri))
+                        }
+                    }
+                    if (fallback != null) {
+                        val (sourceName, stream) = fallback
+                        NerdStats.recordSource(rawVideoId, sourceName)
+                        if (stream.format != StreamFormat()) {
+                            NerdStats.onSourceStream(rawVideoId, stream.format, sourceName)
+                        }
+                        return@Resolver dataSpec.buildUpon()
+                            .setUri(Uri.parse(stream.url))
+                            .setHttpRequestHeaders(stream.headers)
+                            .build()
+                    }
+                    throw java.io.IOException("Could not resolve archive track $rawVideoId ($title - $artist)")
+                }
                 resolvedId
             } else {
                 rawVideoId
