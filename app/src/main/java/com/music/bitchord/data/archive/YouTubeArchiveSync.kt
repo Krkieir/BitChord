@@ -19,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +30,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Treats YouTube Music as one more interchangeable import adapter into the
@@ -53,7 +59,8 @@ object YouTubeArchiveSync {
     private const val PREFS = "bitchord_yt_archive_sync"
     private const val KEY_LAST_SYNC = "last_sync_at"
     private const val KEY_LAST_ERROR = "last_error"
-    private const val PAUSE_MS = 350L
+    private const val PAUSE_MS = 100L
+    private const val PLAYLIST_CONCURRENCY = 3
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -167,59 +174,70 @@ object YouTubeArchiveSync {
             }
 
             // Record likes from the opening Liked Songs page even if full paging is partial.
-            val likedIdsFromLibrary = library.likedSongs.map { song ->
-                store.upsertTrack(MusicArchive.canonicalTrackOf(song)).id
+            val likedTracks = library.likedSongs.map { MusicArchive.canonicalTrackOf(it) }
+            val likedIdsFromLibrary = if (likedTracks.isNotEmpty()) {
+                store.upsertTracksBatch(likedTracks).map { it.id }
+            } else {
+                emptyList()
             }
             if (likedIdsFromLibrary.isNotEmpty()) {
                 store.mergeLikesFromProvider(MediaProvider.YOUTUBE, likedIdsFromLibrary)
             }
 
             val total = playlistTargets.size
-            var done = 0
-            var failed = 0
-            for ((browseId, meta) in playlistTargets) {
-                val (title, thumb) = meta
-                _status.update {
-                    it.copy(playlistsDone = done, playlistsTotal = total, currentName = title)
-                }
-                val listing = try {
-                    PlaylistSync.readWholePlaylist(
-                        first = { YtMusicRepository.browseSongs(browseId) },
-                        more = { YtMusicRepository.moreSongs(it) },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed reading YT playlist '$title': ${e.message}")
-                    failed++
-                    done++
-                    continue
-                }
-                if (listing.songs.isEmpty() && !listing.complete) {
-                    failed++
-                    done++
-                    continue
-                }
-                val trackIds = listing.songs.map { song ->
-                    store.upsertTrack(MusicArchive.canonicalTrackOf(song)).id
-                }
-                if (browseId == YtMusicRepository.LIKED_MUSIC) {
-                    store.mergeLikesFromProvider(MediaProvider.YOUTUBE, trackIds)
-                }
-                store.upsertPlaylist(
-                    CanonicalPlaylist(
-                        id = ArchiveIds.youtubePlaylistId(browseId),
-                        title = title,
-                        source = MediaProvider.YOUTUBE,
-                        sourceId = browseId,
-                        imageUrl = listing.cover ?: thumb,
-                        trackIds = trackIds,
-                        updatedAt = now,
-                    ),
-                )
-                done++
-                if (done < total) delay(PAUSE_MS)
+            val doneCount = AtomicInteger(0)
+            val failedCount = AtomicInteger(0)
+            val gate = Semaphore(PLAYLIST_CONCURRENCY)
+
+            coroutineScope {
+                playlistTargets.entries.map { (browseId, meta) ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            val (title, thumb) = meta
+                            val listing = try {
+                                PlaylistSync.readWholePlaylist(
+                                    first = { YtMusicRepository.browseSongs(browseId) },
+                                    more = { YtMusicRepository.moreSongs(it) },
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed reading YT playlist '$title': ${e.message}")
+                                failedCount.incrementAndGet()
+                                doneCount.incrementAndGet()
+                                return@withPermit
+                            }
+                            if (listing.songs.isEmpty() && !listing.complete) {
+                                failedCount.incrementAndGet()
+                                doneCount.incrementAndGet()
+                                return@withPermit
+                            }
+                            val canonicalTracks = listing.songs.map { MusicArchive.canonicalTrackOf(it) }
+                            val trackIds = store.upsertTracksBatch(canonicalTracks).map { it.id }
+                            if (browseId == YtMusicRepository.LIKED_MUSIC) {
+                                store.mergeLikesFromProvider(MediaProvider.YOUTUBE, trackIds)
+                            }
+                            store.upsertPlaylist(
+                                CanonicalPlaylist(
+                                    id = ArchiveIds.youtubePlaylistId(browseId),
+                                    title = title,
+                                    source = MediaProvider.YOUTUBE,
+                                    sourceId = browseId,
+                                    imageUrl = listing.cover ?: thumb,
+                                    trackIds = trackIds,
+                                    updatedAt = now,
+                                ),
+                            )
+                            val d = doneCount.incrementAndGet()
+                            _status.update {
+                                it.copy(playlistsDone = d, playlistsTotal = total, currentName = title)
+                            }
+                            if (d < total) delay(PAUSE_MS)
+                        }
+                    }
+                }.awaitAll()
             }
+            val failed = failedCount.get()
 
             if (albums.isNotEmpty()) store.mergeAlbumsFromProvider(MediaProvider.YOUTUBE, albums)
             if (artists.isNotEmpty()) store.mergeArtistsFromProvider(MediaProvider.YOUTUBE, artists)

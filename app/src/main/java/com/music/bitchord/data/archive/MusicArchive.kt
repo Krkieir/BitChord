@@ -240,13 +240,23 @@ object MusicArchive {
         playlist: SpotifyPlaylist,
         spotifyTracks: List<SpotifyTrack>,
         resolvedBySpotifyId: Map<String, Song>,
+        refresh: Boolean = true,
     ) {
         val s = requireStore() ?: return
+        val known = _tracks.value
+        val toWrite = ArrayList<CanonicalTrack>()
         val canonicalTrackIds = ArrayList<String>(spotifyTracks.size)
         for (track in spotifyTracks) {
             val canonical = canonicalTrackOf(track, resolvedBySpotifyId[track.id])
-            s.upsertTrack(canonical)
             canonicalTrackIds += canonical.id
+            val prev = known[canonical.id]
+            // Skip disk read/write completely when track is already cached with the same refs.
+            if (prev == null || prev.refs.mergeWith(canonical.refs) != prev.refs) {
+                toWrite += canonical
+            }
+        }
+        if (toWrite.isNotEmpty()) {
+            s.upsertTracksBatch(toWrite)
         }
         val playlistId = ArchiveIds.spotifyPlaylistId(playlist.id)
         s.upsertPlaylist(
@@ -263,22 +273,26 @@ object MusicArchive {
         if (playlist.id == com.music.bitchord.data.spotify.SpotifyLibrary.LIKED_ID) {
             s.mergeLikesFromProvider(MediaProvider.SPOTIFY, canonicalTrackIds)
         }
-        refreshState()
+        if (refresh) refreshState()
     }
 
-    fun deleteProviderPlaylist(source: MediaProvider, sourceId: String) {
+    fun deleteProviderPlaylist(source: MediaProvider, sourceId: String, refresh: Boolean = true) {
         val s = requireStore() ?: return
         val id = when (source) {
             MediaProvider.SPOTIFY -> ArchiveIds.spotifyPlaylistId(sourceId)
             MediaProvider.YOUTUBE -> ArchiveIds.youtubePlaylistId(sourceId)
             else -> return
         }
-        if (s.deletePlaylist(id, expectedSource = source)) {
+        if (s.deletePlaylist(id, expectedSource = source) && refresh) {
             refreshState()
         }
     }
 
-    fun recordSpotifyMediaExtras(albums: List<SpotifyAlbum>, artists: List<SpotifyArtist>) {
+    fun recordSpotifyMediaExtras(
+        albums: List<SpotifyAlbum>,
+        artists: List<SpotifyArtist>,
+        refresh: Boolean = true,
+    ) {
         val s = requireStore() ?: return
         val now = System.currentTimeMillis()
         s.mergeAlbumsFromProvider(
@@ -308,7 +322,7 @@ object MusicArchive {
                 )
             },
         )
-        refreshState()
+        if (refresh) refreshState()
     }
 
     // ---- Effective views & user edits ----------------------------------------

@@ -121,7 +121,7 @@ class MusicArchiveStore(
      * Inserts or merges a canonical track by ID, preserving all known
      * [ProviderRefs] across Spotify, YouTube Music, local files, etc.
      */
-    fun upsertTrack(incoming: CanonicalTrack): CanonicalTrack = synchronized(lock) {
+    fun upsertTrack(incoming: CanonicalTrack, syncDisk: Boolean = true): CanonicalTrack = synchronized(lock) {
         val file = trackFile(incoming.id)
         val existing = readJsonOrNull<CanonicalTrack>(file)
         val ts = now()
@@ -130,9 +130,31 @@ class MusicArchiveStore(
             updatedAt = if (incoming.updatedAt > 0L) incoming.updatedAt else ts,
         )
         if (existing == null || existing.copy(updatedAt = 0L) != merged.copy(updatedAt = 0L)) {
-            writeAtomic(file, json.encodeToString(merged))
+            writeAtomic(file, json.encodeToString(merged), syncDisk = syncDisk)
         }
         merged
+    }
+
+    /**
+     * Bulk variant of [upsertTrack] that skips per-file `fsync` calls and avoids
+     * rewriting unchanged track files, cutting large import time dramatically.
+     */
+    fun upsertTracksBatch(incoming: List<CanonicalTrack>): List<CanonicalTrack> = synchronized(lock) {
+        val ts = now()
+        val results = ArrayList<CanonicalTrack>(incoming.size)
+        for (track in incoming) {
+            val file = trackFile(track.id)
+            val existing = readJsonOrNull<CanonicalTrack>(file)
+            val merged = existing?.mergeWith(track, ts) ?: track.copy(
+                createdAt = if (track.createdAt > 0L) track.createdAt else ts,
+                updatedAt = if (track.updatedAt > 0L) track.updatedAt else ts,
+            )
+            if (existing == null || existing.copy(updatedAt = 0L) != merged.copy(updatedAt = 0L)) {
+                writeAtomic(file, json.encodeToString(merged), syncDisk = false)
+            }
+            results += merged
+        }
+        results
     }
 
     /** Attaches or updates a provider reference on an existing canonical track. */
@@ -501,13 +523,13 @@ class MusicArchiveStore(
         return runCatching { json.decodeFromString<T>(file.readText()) }.getOrNull()
     }
 
-    private fun writeAtomic(target: File, content: String) {
+    private fun writeAtomic(target: File, content: String, syncDisk: Boolean = true) {
         target.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val tmp = File(target.parentFile, ".${target.name}.tmp")
         FileOutputStream(tmp).use { out ->
             out.write(content.toByteArray(Charsets.UTF_8))
             out.flush()
-            runCatching { out.fd.sync() }
+            if (syncDisk) runCatching { out.fd.sync() }
         }
         if (!tmp.renameTo(target)) {
             if (target.exists()) target.delete()

@@ -112,10 +112,10 @@ object SpotifyLibrarySync {
     private const val FOREGROUND_POLL_MS = 3L * 60 * 1000
     /** How long an unmatched track is skipped during automatic background syncs. */
     private const val UNMATCHED_RETRY_MS = 24L * 60 * 60 * 1000
-    /** Polite pause between playlist fetches to stay gentle on Spotify's endpoint. */
-    private const val PLAYLIST_PAUSE_MS = 250L
-    /** Max concurrent YouTube Music search lookups during matching. */
-    private const val MATCH_CONCURRENCY = 4
+    /** Polite concurrency for fetching Spotify playlist track lists in parallel. */
+    private const val PLAYLIST_FETCH_CONCURRENCY = 5
+    /** Max concurrent YouTube Music search lookups during explicit eager matching. */
+    private const val MATCH_CONCURRENCY = 8
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -357,33 +357,61 @@ object SpotifyLibrarySync {
                 )
             }
 
-            // 2. Fetch track lists for each playlist, tolerating individual failures.
-            val remoteTracks = LinkedHashMap<String, List<SpotifyTrack>>(remotePlaylists.size)
-            val failedPlaylistIds = HashSet<String>()
-            var anyPlaylistFetchFailed = false
+            // 2. Fetch track lists in parallel (plus albums & artists concurrently)
+            // instead of serially sleeping 250ms per playlist.
+            val remoteTracks = ConcurrentHashMap<String, List<SpotifyTrack>>()
+            val failedPlaylistIds = ConcurrentHashMap.newKeySet<String>()
+            val fetchedPlaylistsDone = AtomicInteger(0)
 
-            for ((index, playlist) in remotePlaylists.withIndex()) {
-                if (AppSettings.spotifySpdcToken.value.isBlank()) return
-                _status.update {
-                    it.copy(
-                        phase = Phase.FETCHING_TRACKS,
-                        playlistsDone = index,
-                        playlistsTotal = remotePlaylists.size,
-                        currentName = playlist.name,
-                    )
-                }
-                try {
-                    val tracks = SpotifyLibrary.tracks(playlist.id)
-                    remoteTracks[playlist.id] = tracks
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to read Spotify playlist '${playlist.name}': ${e.message}")
-                    failedPlaylistIds += playlist.id
-                    anyPlaylistFetchFailed = true
-                }
-                if (index < remotePlaylists.lastIndex) delay(PLAYLIST_PAUSE_MS)
+            var fetchedAlbums: List<SpotifyAlbum>? = null
+            var fetchedArtists: List<SpotifyArtist>? = null
+
+            coroutineScope {
+                val extrasAlbumsJob = if (syncExtras) {
+                    async(Dispatchers.IO) {
+                        runCatching { SpotifyLibrary.savedAlbums() }
+                            .onFailure { Log.w(TAG, "Failed to sync Spotify albums: ${it.message}") }
+                            .getOrNull()
+                    }
+                } else null
+                val extrasArtistsJob = if (syncExtras) {
+                    async(Dispatchers.IO) {
+                        runCatching { SpotifyLibrary.followedArtists() }
+                            .onFailure { Log.w(TAG, "Failed to sync Spotify artists: ${it.message}") }
+                            .getOrNull()
+                    }
+                } else null
+
+                val gate = Semaphore(PLAYLIST_FETCH_CONCURRENCY)
+                remotePlaylists.map { playlist ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            if (AppSettings.spotifySpdcToken.value.isBlank()) return@withPermit
+                            try {
+                                remoteTracks[playlist.id] = SpotifyLibrary.tracks(playlist.id)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to read Spotify playlist '${playlist.name}': ${e.message}")
+                                failedPlaylistIds += playlist.id
+                            }
+                            val done = fetchedPlaylistsDone.incrementAndGet()
+                            _status.update {
+                                it.copy(
+                                    phase = Phase.FETCHING_TRACKS,
+                                    playlistsDone = done,
+                                    playlistsTotal = remotePlaylists.size,
+                                    currentName = playlist.name,
+                                )
+                            }
+                        }
+                    }
+                }.awaitAll()
+
+                fetchedAlbums = extrasAlbumsJob?.await()
+                fetchedArtists = extrasArtistsJob?.await()
             }
+            val anyPlaylistFetchFailed = failedPlaylistIds.isNotEmpty()
 
             // 3. Reconcile snapshots against currently persisted local playlists.
             // If the user deleted a synced playlist manually, treat it as missing
@@ -406,65 +434,55 @@ object SpotifyLibrarySync {
                 mirrorRemovals = mirrorRemovals,
             )
 
-            // 4. Resolve only brand-new Spotify tracks (deduplicated across all playlists).
-            val skipUnmatched = if (force) {
-                emptySet()
-            } else {
-                unmatchedAt.entries
-                    .filter { (_, ts) -> now - ts < UNMATCHED_RETRY_MS }
-                    .mapTo(HashSet()) { it.key }
-            }
-
-            val upserts = actions.filterIsInstance<PlaylistSyncAction.Upsert>()
-            val allCandidateTracks = upserts.flatMap { it.tracks }
-            val toResolve = SpotifySyncPlanner.tracksToResolve(
-                tracks = allCandidateTracks,
-                cachedSongIds = trackCache.keys,
-                skippedUnmatchedIds = skipUnmatched,
-            )
-
-            if (toResolve.isNotEmpty()) {
-                _status.update {
-                    it.copy(
-                        phase = Phase.MATCHING_TRACKS,
-                        tracksDone = 0,
-                        tracksTotal = toResolve.size,
-                        currentName = null,
-                    )
-                }
-                resolveTracks(toResolve) { done, total, current ->
+            // 4. Lazy Connectome-style sync: normal sync imports 100% of metadata
+            // immediately (seconds instead of minutes) and resolves YouTube Music
+            // streams on demand when played. Explicit "Force resync" pre-matches
+            // tracks eagerly in parallel.
+            if (force) {
+                val upserts = actions.filterIsInstance<PlaylistSyncAction.Upsert>()
+                val toResolve = SpotifySyncPlanner.tracksToResolve(
+                    tracks = upserts.flatMap { it.tracks },
+                    cachedSongIds = trackCache.keys,
+                    skippedUnmatchedIds = emptySet(),
+                )
+                if (toResolve.isNotEmpty()) {
                     _status.update {
                         it.copy(
                             phase = Phase.MATCHING_TRACKS,
-                            tracksDone = done,
-                            tracksTotal = total,
-                            currentName = current,
+                            tracksDone = 0,
+                            tracksTotal = toResolve.size,
+                            currentName = null,
                         )
                     }
+                    resolveTracks(toResolve) { done, total, current ->
+                        _status.update {
+                            it.copy(
+                                phase = Phase.MATCHING_TRACKS,
+                                tracksDone = done,
+                                tracksTotal = total,
+                                currentName = current,
+                            )
+                        }
+                    }
+                    saveTrackCache(context)
                 }
-                saveTrackCache(context)
             }
 
             // 5. Apply playlist additions, updates, reorders, renames, and removals.
             var addedTracksTotal = 0
             var removedTracksTotal = 0
             var changedPlaylists = 0
+            var archiveDirty = false
 
             for (action in actions) {
                 when (action) {
                     is PlaylistSyncAction.Unchanged -> Unit
                     is PlaylistSyncAction.Upsert -> {
-                        val songs = SpotifySyncPlanner.buildSyncedSongs(
+                        val songs = buildInstantSongs(
                             tracks = action.tracks,
                             resolvedSongs = trackCache,
                             fallbackArt = action.playlist.imageUrl,
                         )
-                        // Don't erase an existing synced playlist if every track lookup
-                        // failed transiently during this run.
-                        val existing = LocalPlaylistStore.getSpotifyPlaylist(action.playlist.id)
-                        if (songs.isEmpty() && action.tracks.isNotEmpty() && existing != null && existing.songs.isNotEmpty()) {
-                            continue
-                        }
                         LocalPlaylistStore.upsertSpotifyPlaylist(
                             spotifyId = action.playlist.id,
                             title = action.playlist.name,
@@ -477,7 +495,9 @@ object SpotifyLibrarySync {
                             playlist = action.playlist,
                             spotifyTracks = action.tracks,
                             resolvedBySpotifyId = trackCache,
+                            refresh = false,
                         )
+                        archiveDirty = true
                         playlistSnapshots[action.playlist.id] = SyncedPlaylistSnapshot(
                             spotifyId = action.playlist.id,
                             title = action.playlist.name,
@@ -491,43 +511,40 @@ object SpotifyLibrarySync {
                     }
                     is PlaylistSyncAction.Remove -> {
                         LocalPlaylistStore.deleteSpotifyPlaylist(action.spotifyId)
-                        MusicArchive.deleteProviderPlaylist(MediaProvider.SPOTIFY, action.spotifyId)
+                        MusicArchive.deleteProviderPlaylist(MediaProvider.SPOTIFY, action.spotifyId, refresh = false)
+                        archiveDirty = true
                         playlistSnapshots.remove(action.spotifyId)
                         changedPlaylists++
                     }
                 }
             }
 
-            // 6. Sync saved albums and followed artists (non-fatal if Spotify refuses).
+            // 6. Persist saved albums and followed artists fetched in parallel above.
             var mediaChanges = 0
             if (syncExtras && AppSettings.spotifySpdcToken.value.isNotBlank()) {
-                _status.update {
-                    it.copy(
-                        phase = Phase.FETCHING_MEDIA,
-                        currentName = null,
-                    )
+                fetchedAlbums?.let { remoteAlbums ->
+                    val diff = SpotifySyncPlanner.diffById(remoteAlbums, _albums.value) { it.id }
+                    if (diff.changed) {
+                        _albums.value = remoteAlbums
+                        mediaChanges += diff.added.size + diff.removed.size
+                    }
                 }
-                runCatching { SpotifyLibrary.savedAlbums() }
-                    .onSuccess { remoteAlbums ->
-                        val diff = SpotifySyncPlanner.diffById(remoteAlbums, _albums.value) { it.id }
-                        if (diff.changed) {
-                            _albums.value = remoteAlbums
-                            mediaChanges += diff.added.size + diff.removed.size
-                        }
+                fetchedArtists?.let { remoteArtists ->
+                    val diff = SpotifySyncPlanner.diffById(remoteArtists, _artists.value) { it.id }
+                    if (diff.changed) {
+                        _artists.value = remoteArtists
+                        mediaChanges += diff.added.size + diff.removed.size
                     }
-                    .onFailure { Log.w(TAG, "Failed to sync Spotify albums: ${it.message}") }
+                }
+                if (mediaChanges > 0 || (fetchedAlbums != null || fetchedArtists != null)) {
+                    MusicArchive.recordSpotifyMediaExtras(_albums.value, _artists.value, refresh = false)
+                    archiveDirty = true
+                }
+            }
 
-                runCatching { SpotifyLibrary.followedArtists() }
-                    .onSuccess { remoteArtists ->
-                        val diff = SpotifySyncPlanner.diffById(remoteArtists, _artists.value) { it.id }
-                        if (diff.changed) {
-                            _artists.value = remoteArtists
-                            mediaChanges += diff.added.size + diff.removed.size
-                        }
-                    }
-                    .onFailure { Log.w(TAG, "Failed to sync Spotify artists: ${it.message}") }
-
-                MusicArchive.recordSpotifyMediaExtras(_albums.value, _artists.value)
+            // Refresh in-memory archive StateFlows exactly ONCE after all writes.
+            if (archiveDirty) {
+                MusicArchive.refreshState()
             }
 
             val partialWarning = if (anyPlaylistFetchFailed) {
@@ -563,6 +580,52 @@ object SpotifyLibrarySync {
             fail(context, e.message ?: context.getString(R.string.spotify_sync_error_generic))
         } finally {
             syncMutex.unlock()
+        }
+    }
+
+    /**
+     * Builds the ordered playlist rows immediately without blocking on YT Music
+     * searches: already-matched tracks use their cached playable [Song], while
+     * unmatched tracks become lightweight canonical `arc:<trackId>` rows that
+     * resolve on demand when played.
+     */
+    private fun buildInstantSongs(
+        tracks: List<SpotifyTrack>,
+        resolvedSongs: Map<String, Song>,
+        fallbackArt: String?,
+    ): List<Song> {
+        val archiveTracks = MusicArchive.tracks.value
+        return tracks.map { track ->
+            val cached = resolvedSongs[track.id]
+            if (cached != null) {
+                val bestThumb = cached.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: track.imageUrl?.takeIf { it.isNotBlank() }
+                    ?: fallbackArt?.takeIf { it.isNotBlank() }
+                if (bestThumb != cached.thumbnailUrl) cached.copy(thumbnailUrl = bestThumb) else cached
+            } else {
+                val canonicalId = com.music.bitchord.data.archive.ArchiveIds.canonicalTrackId(
+                    track.title,
+                    track.artist,
+                    track.durationMs.toLong(),
+                )
+                val existing = archiveTracks[canonicalId]
+                existing?.toSong()?.let { song ->
+                    if (song.thumbnailUrl.isNullOrBlank()) {
+                        song.copy(thumbnailUrl = track.imageUrl ?: fallbackArt)
+                    } else {
+                        song
+                    }
+                } ?: Song(
+                    videoId = com.music.bitchord.data.archive.ARCHIVE_TRACK_PREFIX + canonicalId,
+                    title = track.title,
+                    artist = track.artist,
+                    thumbnailUrl = track.imageUrl ?: fallbackArt,
+                    durationText = track.durationMs.takeIf { it > 0 }?.let { ms ->
+                        "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+                    },
+                    albumName = track.album,
+                )
+            }
         }
     }
 
